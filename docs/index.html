@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Call Me Back | Voice check-ins for Codex by Ramazan Yavuz</title>
+<title>Codex Voice Check-ins | Ramazan Yavuz</title>
 <meta name="description" content="Ask Codex to call you back when the tests finish. Try the silent demo of a native voice handoff, including what happens if you miss the call.">
 <link rel="canonical" href="https://ra-yavuz.github.io/codex-call-me-back/">
 <link rel="icon" href="mark.svg">
-<meta property="og:title" content="Call Me Back">
+<meta property="og:title" content="Codex Voice Check-ins">
 <meta property="og:description" content="A voice conversation with Codex can take a break while the tests run.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://ra-yavuz.github.io/codex-call-me-back/">
@@ -16,7 +16,7 @@
 main,header,footer{max-width:1190px;padding:0 5%;margin:auto}a{color:inherit;text-underline-offset:4px}header,nav,.brand,.row,.tabs{display:flex;align-items:center;gap:22px}header{justify-content:space-between;padding-top:26px;padding-bottom:26px;font-size:15px}.brand{font-weight:760;gap:10px}nav{flex-wrap:wrap}
 .hero{padding:8vh 0;display:grid;grid-template-columns:1fr 1.3fr;align-items:center;gap:5%}
 h1,h2,h3,p{margin:0}h1,h2{font-family:Georgia,serif;font-weight:400;letter-spacing:-.052em;line-height:1.02}
-h1{font-size:clamp(70px,7vw,106px);margin:21px 0}h2{font-size:clamp(40px,4vw,62px);max-width:860px;margin-bottom:28px}
+h1{font-size:clamp(58px,5.8vw,88px);margin:21px 0}h2{font-size:clamp(40px,4vw,62px);max-width:860px;margin-bottom:28px}
 .eyebrow,.meta{font:700 12px/1.55 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.1em;color:#286750}
 .row{margin-top:32px;flex-wrap:wrap;gap:16px;font-size:16px}.cta{background:#184c3f;border-radius:9px;padding:13px 20px;color:white;text-decoration:none;font-weight:bold}.cta:hover{background:#0b342d}
 .player{background:#192321;border-radius:18px;color:#f8f6ed;box-shadow:0 16px 38px #1e44301a;overflow:hidden}
@@ -28,17 +28,18 @@ button[aria-pressed=true],button:hover{color:#192321;background:#a1efd4;border-c
 @keyframes appear{from{opacity:0;transform:translateY(8px)}}[hidden]{display:none!important}
 section+section{border-top:1px solid #c7c9bd;padding:58px 0}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:30px}.grid b{color:#286750;font:600 14px monospace}.grid p,footer{font-size:16px;color:#414e46}h3{margin:10px 0;font-size:21px;letter-spacing:-.04em}
 code,pre{font-family:ui-monospace,monospace}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:20px 24px;background:#e5ebe1;border-radius:10px;font-size:16px;margin:24px 0}section>p{max-width:760px}footer{padding-bottom:44px}footer p{border-top:1px solid #c7c9bd;padding-top:25px}
-@media(max-width:820px){.hero,.grid{grid-template-columns:1fr;gap:32px}.hero{padding:30px 0 54px}h1 br{display:none}h1{font-size:clamp(52px,12vw,80px)}header{font-size:14px;gap:10px}nav{gap:12px}.tabs{padding:12px}button{font-size:13px;padding:6px 11px}.missed{min-height:170px}.brand img{width:32px}section+section{padding:40px 0}}
+@media(max-width:820px){.hero,.grid{grid-template-columns:1fr;gap:32px}.hero{padding:30px 0 54px}h1 br{display:block}h1{font-size:clamp(46px,11vw,72px)}header{font-size:14px;gap:10px}nav{gap:12px}.tabs{padding:12px}button{font-size:13px;padding:6px 11px}.missed{min-height:170px}.brand img{width:32px}section+section{padding:40px 0}}
 @media(prefers-reduced-motion:reduce){.missed div{animation:none}}
+@media(max-width:510px){header{align-items:flex-start;flex-direction:column}.brand{font-size:16px}nav{padding-left:42px}}
 </style>
 </head>
 <body>
-<header><div class="brand"><img src="mark.svg" width="40" height="40" alt="">Call Me Back</div>
+<header><div class="brand"><img src="mark.svg" width="40" height="40" alt="">Codex Voice Check-ins</div>
 <nav><a href="#install">Install</a><a href="https://github.com/ra-yavuz/codex-call-me-back">GitHub ↗</a></nav></header>
 <main>
 <section class="hero">
 <div><p class="eyebrow">Codex CLI &nbsp; / &nbsp; Linux &nbsp; / &nbsp; Experimental</p>
-<h1>Call Me<br> Back</h1>
+<h1>Codex Voice<br> Check-ins</h1>
 <p>Ask Codex to run the tests. Put the kettle on. When the results are in, Codex can ask if you’re there and talk through the failure.</p>
 <div class="row"><a class="cta" href="#install">Build from source</a><a href="https://ramazan-yavuz.tr/articles/when-codex-should-hang-up.html">Why I built it ↗</a></div></div>
 <div>

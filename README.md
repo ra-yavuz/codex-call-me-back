@@ -1,4 +1,4 @@
-# Call Me Back
+# Codex Voice Check-ins
 
 **Give Codex a job by voice, close the call while it works, and talk through the result when it comes back.**
 
@@ -8,7 +8,7 @@
 
 I kept going back to the terminal to see whether a job had finished. Leaving voice open would also leave my end of the conversation in a room where other people talk. I wanted to tell Codex to call me back, then carry on with my day.
 
-Call Me Back is an **experimental Linux patch for Codex CLI 0.177.4**, with a small Python helper and an explicit `$speak` skill. It uses Codex's native voice session in the same terminal thread. There is no phone number, separate speech service or background listener to run. The terminal must stay open.
+Codex Voice Check-ins is an **experimental Linux patch for Codex CLI 0.177.4**, with a small Python helper and an explicit `$speak` skill. It uses Codex's native voice session in the same terminal thread. There is no phone number, separate speech service or background listener to run. The terminal must stay open.
 
 ## What to try
 

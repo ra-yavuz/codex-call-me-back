@@ -1,5 +1,5 @@
 interface:
-  display_name: "Call Me Back"
+  display_name: "Codex Voice Check-ins"
   short_description: "Ask Codex for a spoken update on this task"
   default_prompt: "$speak Give me a voice update on this task."
 policy:

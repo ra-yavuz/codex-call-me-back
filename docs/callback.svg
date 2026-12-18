@@ -16,7 +16,7 @@ text{font-family:ui-monospace,monospace;fill:#fffbeb;font-size:30px}
 </style>
 <rect width="960" height="450" rx="22" fill="#192321"/>
 <g fill="#51605a"><circle cx="49" cy="42" r="7"/><circle cx="74" cy="42" r="7"/><circle cx="99" cy="42" r="7"/></g>
-<text x="909" y="50" class="label" text-anchor="end">CALL ME BACK / DEMO</text>
+<text x="909" y="50" class="label" text-anchor="end">CODEX VOICE CHECK-INS / DEMO</text>
 <path d="M0 83H960M0 363H960" stroke="#42544c"/>
 <defs>
 <g id="wave" stroke="#a1efd4" stroke-width="9" stroke-linecap="round">

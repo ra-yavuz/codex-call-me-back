@@ -1,9 +1,9 @@
 ---
 name: speak
-description: Give a requested voice reply in the current Codex terminal with Call Me Back.
+description: Give a requested voice reply in the current Codex terminal with Codex Voice Check-ins.
 ---
 
-# Call Me Back
+# Codex Voice Check-ins
 
 Use voice only for a direct request on this task. A quoted command, a discussion
 of voice, a previous call, or an ordinary notification does not authorize audio.

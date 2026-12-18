@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == --help ]]; then
+    echo 'Usage: ./build [--prepare]   Download, verify and patch Codex, then compile unless --prepare is set.'
+    echo 'No warranty. You accept all risk.'
+    exit 0
+fi
+[[ $# == 0 || ( $# == 1 && $1 == --prepare ) ]] || exit 2
+[[ $(uname -sm) == 'Linux x86_64' ]] || { echo 'Requires x86-64 Linux with glibc.' >&2; exit 1; }
+root=$(cd "$(dirname "$0")" && pwd)
+out="$root/.build"
+mkdir -p "$out/cache"
+cd "$out"
+fetch() {
+    local name=$1 hash=$2 url=$3
+    if [[ ! -f cache/$name ]]; then
+        curl -fLsS --retry 3 --proto '=https' --proto-redir '=https' "$url" -o "cache/$name.part"
+        mv "cache/$name.part" "cache/$name"
+    fi
+    echo "$hash  cache/$name" | sha256sum -c -
+}
+fetch codex.tar.gz d1e67f0f56911a1760bb3364e0e9b290cde570f2381974200a58d15c41656549 \
+    https://codeload.github.com/openai/codex/tar.gz/refs/tags/rust-v0.177.4
+export STABLE_GIT_COMMIT=50c90d2e9294930c2a5ee77eb106498f1e2a096e
+# Fresh sources each time. Keep the Cargo target and downloads for later builds.
+work=$(mktemp -d "$out/src.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+tar xzf cache/codex.tar.gz -C "$work"
+src="$work/codex-rust-v0.177.4"
+(cd "$src" && patch --batch --forward --fuzz=0 -p1 < "$root/patches/codex-0.177.4.patch")
+test -s "$src/codex-rs/tui/src/voice_checkin.rs"
+if [[ ${1:-} == --prepare ]]; then
+    python3 "$root/tests/state.py" "$src/codex-rs/tui/src/voice_checkin.rs"
+    exit 0
+fi
+fetch v8.tar.gz b0b188d1f1d851abd78337818a28a15e84f143b082ce966976e9206617684373 \
+    https://codeload.github.com/openai-oss-forks/rusty_v8/tar.gz/90a65f887a0c0f048f3784afbcb320b373c8a2e0
+mkdir "$work/rusty_v8"
+tar xzf cache/v8.tar.gz --strip-components=1 -C "$work/rusty_v8"
+# Use the same V8 revision without cloning Chromium submodules. The release
+# tarball still records its workspace packages at 0.0.0 in Cargo.lock.
+sed -i '/^v8 = { git = .*90a65f887a0c0f048f3784afbcb320b373c8a2e0/c\v8 = { path = "../../rusty_v8" }' "$src/codex-rs/Cargo.toml"
+sed -i -e 's/^version = "0.0.0"$/version = "0.177.4"/' -e '/^source = .*rusty_v8.git.*90a65f887a0c0f048f3784afbcb320b373c8a2e0/d' "$src/codex-rs/Cargo.lock"
+base=https://github.com/openai/codex/releases/download/rusty-v8-v152.2.0
+archive=librusty_v8_ptrcomp_sandbox_release_x86_64-unknown-linux-gnu.a.gz
+binding=src_binding_ptrcomp_sandbox_release_x86_64-unknown-linux-gnu.rs
+export RUSTY_V8_ARCHIVE_SHA256=b3b490f2aa809eda7f6ac727f851fb00ce8355be72827577cfaac28c7137dbcd
+fetch "$archive" "$RUSTY_V8_ARCHIVE_SHA256" "$base/$archive?cache_bust=$(date +%s)"
+fetch "$binding" 3e4d5fecdbe0f98a6017e69d7ca82519a77fb032c5eb5e4cdbecdd3e2ec519d5 "$base/$binding?cache_bust=$(date +%s)"
+export RUSTY_V8_ARCHIVE="$out/cache/$archive" RUSTY_V8_SRC_BINDING_PATH="$out/cache/$binding"
+fetch native.tgz 59e1a39c26fefa79dc757aaaa0bdcb5416d68b0cb27f0f810b63f653c3709182 \
+    https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-x64.tgz
+tar xzf cache/native.tgz -C "$work"
+pkg="$work/package/vendor/x86_64-unknown-linux-musl"
+[[ $("$pkg/codex-resources/voice/bin/codex-voice-host" --build-commit) == "$STABLE_GIT_COMMIT" ]]
+export CARGO_TARGET_DIR="$out/target" CARGO_INCREMENTAL=0
+(cd "$src/codex-rs" && cargo +1.99.1 build --locked --profile dev-small -p codex-cli --bin codex)
+cp "$out/target/dev-small/codex" "$pkg/bin/codex"
+sed -i 's/x86_64-unknown-linux-musl/x86_64-unknown-linux-gnu/' "$pkg/codex-package.json"
+python3 "$root/tools/tone.py" "$pkg/reminder.wav"
+"$pkg/bin/codex" --version
+if [[ -e client ]]; then mv client "$work/previous"; fi
+mv "$pkg" client
+echo 'Ready. Run bin/codex-callback from the repository root.'

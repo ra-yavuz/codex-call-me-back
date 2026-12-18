@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Call Me Back | Voice check-ins for Codex by Ramazan Yavuz</title>
+<meta name="description" content="Ask Codex to call you back when the tests finish. Try the silent demo of a native voice handoff, including what happens if you miss the call.">
+<link rel="canonical" href="https://ra-yavuz.github.io/codex-call-me-back/">
+<link rel="icon" href="mark.svg">
+<meta property="og:title" content="Call Me Back">
+<meta property="og:description" content="A voice conversation with Codex can take a break while the tests run.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ra-yavuz.github.io/codex-call-me-back/">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8f6ed;color:#192321;font:18px/1.55 system-ui,sans-serif}
+main,header,footer{max-width:1190px;padding:0 5%;margin:auto}a{color:inherit;text-underline-offset:4px}header,nav,.brand,.row,.tabs{display:flex;align-items:center;gap:22px}header{justify-content:space-between;padding-top:26px;padding-bottom:26px;font-size:15px}.brand{font-weight:760;gap:10px}nav{flex-wrap:wrap}
+.hero{padding:8vh 0;display:grid;grid-template-columns:1fr 1.3fr;align-items:center;gap:5%}
+h1,h2,h3,p{margin:0}h1,h2{font-family:Georgia,serif;font-weight:400;letter-spacing:-.052em;line-height:1.02}
+h1{font-size:clamp(70px,7vw,106px);margin:21px 0}h2{font-size:clamp(40px,4vw,62px);max-width:860px;margin-bottom:28px}
+.eyebrow,.meta{font:700 12px/1.55 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.1em;color:#286750}
+.row{margin-top:32px;flex-wrap:wrap;gap:16px;font-size:16px}.cta{background:#184c3f;border-radius:9px;padding:13px 20px;color:white;text-decoration:none;font-weight:bold}.cta:hover{background:#0b342d}
+.player{background:#192321;border-radius:18px;color:#f8f6ed;box-shadow:0 16px 38px #1e44301a;overflow:hidden}
+.player img{width:100%;display:block}.tabs{padding:14px 20px;border-top:1px solid #42544c;gap:8px;flex-wrap:wrap}button{font:inherit;font-size:14px;cursor:pointer;border:1px solid #71837c;border-radius:22px;color:#f8f6ed;background:none;padding:7px 14px}
+button[aria-pressed=true],button:hover{color:#192321;background:#a1efd4;border-color:#a1efd4}
+.meta{color:#53625b;text-transform:none;text-align:center;margin-top:14px;letter-spacing:0;font-weight:400;font-size:14px}
+.missed{aspect-ratio:960/450;padding:6% 6% 4%;display:flex;flex-direction:column;justify-content:space-around;font:clamp(14px,1.5vw,21px)/1.4 monospace}
+.missed div{display:flex;gap:14px;align-items:baseline}.missed b{color:#ffc777;min-width:3.5em}.missed strong{color:#a1efd4}.missed div{animation:appear .4s both}.missed div:nth-child(2){animation-delay:1.3s}.missed div:nth-child(3){animation-delay:2.6s}
+@keyframes appear{from{opacity:0;transform:translateY(8px)}}[hidden]{display:none!important}
+section+section{border-top:1px solid #c7c9bd;padding:58px 0}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:30px}.grid b{color:#286750;font:600 14px monospace}.grid p,footer{font-size:16px;color:#414e46}h3{margin:10px 0;font-size:21px;letter-spacing:-.04em}
+code,pre{font-family:ui-monospace,monospace}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:20px 24px;background:#e5ebe1;border-radius:10px;font-size:16px;margin:24px 0}section>p{max-width:760px}footer{padding-bottom:44px}footer p{border-top:1px solid #c7c9bd;padding-top:25px}
+@media(max-width:820px){.hero,.grid{grid-template-columns:1fr;gap:32px}.hero{padding:30px 0 54px}h1 br{display:none}h1{font-size:clamp(52px,12vw,80px)}header{font-size:14px;gap:10px}nav{gap:12px}.tabs{padding:12px}button{font-size:13px;padding:6px 11px}.missed{min-height:170px}.brand img{width:32px}section+section{padding:40px 0}}
+@media(prefers-reduced-motion:reduce){.missed div{animation:none}}
+</style>
+</head>
+<body>
+<header><div class="brand"><img src="mark.svg" width="40" height="40" alt="">Call Me Back</div>
+<nav><a href="#install">Install</a><a href="https://github.com/ra-yavuz/codex-call-me-back">GitHub ↗</a></nav></header>
+<main>
+<section class="hero">
+<div><p class="eyebrow">Codex CLI &nbsp; / &nbsp; Linux &nbsp; / &nbsp; Experimental</p>
+<h1>Call Me<br> Back</h1>
+<p>Ask Codex to run the tests. Put the kettle on. When the results are in, Codex can ask if you’re there and talk through the failure.</p>
+<div class="row"><a class="cta" href="#install">Build from source</a><a href="https://ramazan-yavuz.tr/articles/when-codex-should-hang-up.html">Why I built it ↗</a></div></div>
+<div>
+<div class="player">
+<img id="scene" src="callback.svg" width="960" height="450" style="height:auto" alt="Codex says it will close voice, runs the tests, asks if you are there and tells you about one failing test after you answer.">
+<div id="miss" class="missed" hidden>
+<div><b>0:00</b><span>“Can you hear me?”</span></div>
+<div><b>0:20</b><span>No reply. Voice closes.</span></div>
+<div><b>1:20</b><span>One chime. <strong>Mic stays closed.</strong></span></div>
+</div>
+<div class="tabs" hidden><button aria-pressed="true" id="answer">I answer</button><button aria-pressed="false" id="away">I’m away</button><button id="pause">Pause</button></div>
+</div>
+<p class="meta">Silent illustration · time compressed · no microphone access</p>
+</div>
+</section>
+<section><h2>What happens to the call?</h2>
+<div class="grid">
+<div><b>01 / HANDOFF</b><h3>You hear the plan.</h3><p>When you give Codex a job during a call, the agent says what it will do and when it will return. The terminal lets the notice finish before closing the voice connection.</p></div>
+<div><b>02 / WHILE IT WORKS</b><h3>The room is yours.</h3><p>Codex continues in the same thread. With that voice session closed, a conversation nearby can’t interrupt the run through its microphone.</p></div>
+<div><b>03 / RETURN</b><h3>You can talk back.</h3><p>Voice asks if you’re there first. Answer and ask a follow-up, or ask it to hang up. About 30 seconds of quiet ends an established conversation. The result stays in chat.</p></div>
+</div></section>
+<section id="install"><h2>Try it in a Linux terminal.</h2>
+<p>This is an independent patch for Codex CLI 0.177.4 on x86-64 Linux with glibc. You need a ChatGPT account with working voice access and a Rust build environment. Read the <a href="https://github.com/ra-yavuz/codex-call-me-back#install">setup and privacy notes</a> first.</p>
+<pre>git clone https://github.com/ra-yavuz/codex-call-me-back.git
+cd codex-call-me-back
+./build
+</pre>
+<p>Link the skill before launching. If a skill named speak already exists, check it first.</p><pre>skills="${CODEX_HOME:-$HOME/.codex}/skills"
+mkdir -p "$skills"
+ln -sT "$PWD/skills/speak" "$skills/speak"
+bin/codex-callback</pre>
+<p>Try this in a trusted local thread.</p>
+<pre>$speak Run the tests and call me back when they finish.</pre>
+<p>The check-in opens a live microphone before you answer. Nearby speech may count as a reply. The local control trusts processes under your account. Keep sensitive work in text. Voice uses OpenAI services and usage limits may apply.</p>
+</section>
+</main>
+<footer><p>Ramazan Yavuz · <a href="https://ra-yavuz.github.io/">More projects</a> · <a href="https://github.com/ra-yavuz/codex-call-me-back">Source and license</a><br>Independent project. No warranty. You accept all risk. This page sets no cookies and loads no analytics or external assets.</p></footer>
+<script>
+const scene=document.querySelector('#scene'),miss=document.querySelector('#miss'),pause=document.querySelector('#pause');
+const answer=document.querySelector('#answer'),away=document.querySelector('#away');
+document.querySelector('.tabs').hidden=false;
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function showMiss(value){
+  scene.hidden=value; miss.hidden=!value; pause.hidden=value||reduced;
+  answer.setAttribute('aria-pressed',String(!value)); away.setAttribute('aria-pressed',String(value));
+  if(!value){scene.src='callback.svg?play='+Date.now();pause.textContent='Pause'}
+}
+answer.onclick=()=>showMiss(false);away.onclick=()=>showMiss(true);pause.hidden=reduced;
+pause.onclick=()=>{
+  if(pause.textContent==='Replay'){showMiss(false);return}
+  const canvas=document.createElement('canvas');canvas.width=960;canvas.height=450;
+  canvas.getContext('2d').drawImage(scene,0,0,960,450);
+  scene.src=canvas.toDataURL();pause.textContent='Replay';
+};
+</script>
+</body></html>

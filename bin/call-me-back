@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Start, speak in, or close the current terminal's native Codex voice call."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
+
+
+class VoiceError(Exception):
+    pass
+
+
+def request(path, thread, action, **arguments):
+    data = json.dumps(
+        {"thread_id": thread, "action": action, **arguments},
+        ensure_ascii=False,
+    ).encode()
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(6)
+        client.connect(str(path))
+        client.sendall(data)
+        client.shutdown(socket.SHUT_WR)
+        with client.makefile("r", encoding="utf-8") as reply:
+            return reply.read(128)
+
+
+def find_terminal(thread):
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        raise VoiceError("The workstation runtime directory is unavailable.")
+    directory = Path(runtime) / "codex-call-me-back"
+    matches = []
+    for path in directory.glob("*.sock"):
+        try:
+            state = request(path, thread, "status")
+        except (ConnectionError, OSError):
+            continue
+        if state and state != "wrong_thread":
+            matches.append((path, state))
+    if len(matches) != 1:
+        raise VoiceError(
+            "Open this task in one Codex terminal launched with codex-callback."
+        )
+    return matches[0]
+
+
+def audible_output():
+    default_sink = subprocess.check_output(
+        ["pactl", "get-default-sink"], text=True, timeout=3,
+    ).strip()
+    sinks = json.loads(subprocess.check_output(
+        ["pactl", "--format=json", "list", "sinks"], timeout=3,
+    ))
+    return any(
+        sink["name"] == default_sink and not sink["mute"]
+        and any(channel["value"] > 0 for channel in sink["volume"].values())
+        for sink in sinks
+    )
+
+
+def await_call(path, thread, *, action):
+    deadline = time.monotonic() + 55
+    opened = False
+    while True:
+        state = request(path, thread, "status")
+        if state == "active":
+            if action == "say":
+                return "spoken"
+            opened = True
+        elif state in ("idle", "wrong_thread"):
+            if state == "wrong_thread":
+                raise VoiceError("The original task is no longer visible. Check voice in its terminal.")
+            if action == "start" and not opened:
+                raise VoiceError("Native voice closed before its opening update finished.")
+            return "closed"
+        elif state == "speech_failed" and action in ("say", "handoff"):
+            raise VoiceError("The spoken update did not finish playing. Voice is still open.")
+        if time.monotonic() >= deadline and (not opened or action != "start"):
+            if action == "start":
+                request(path, thread, "stop")
+            raise VoiceError("The native voice terminal did not finish the requested action.")
+        time.sleep(0.25)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="No warranty. You accept all risk."
+    )
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--status", action="store_true")
+    actions.add_argument("--stop", action="store_true")
+    actions.add_argument("--handoff", action="store_true", help="Read a notice on stdin, then hang up")
+    actions.add_argument("--say", action="store_true", help="Speak a reply from stdin and stay on the call")
+    parser.add_argument("--brief", action="store_true",
+                        help="Read the update on line one and task context on remaining lines")
+    args = parser.parse_args()
+    thread = os.environ.get("CODEX_THREAD_ID")
+    if not thread:
+        raise VoiceError("Run this from within the current Codex task.")
+    path, state = find_terminal(thread)
+    if args.status:
+        print(state)
+        return
+    if args.stop:
+        if state != "idle":
+            result = request(path, thread, "stop")
+            if result != "stopping":
+                raise VoiceError(f"Native voice could not stop ({result}).")
+            await_call(path, thread, action="stop")
+        print("closed")
+        return
+    message = sys.stdin.read(8001)
+    if len(message.encode()) > 8000:
+        raise VoiceError("The message is too long.")
+    if args.brief and (args.say or args.handoff):
+        parser.error("--brief is for starting a call")
+    text, _, context = message.partition("\n") if args.brief else (message, "", "")
+    text = text.strip()
+    if not text or len(text.encode()) > 1200:
+        raise VoiceError("Give a short spoken update on standard input.")
+    if args.say or args.handoff:
+        action = "handoff" if args.handoff else "say"
+        result = request(path, thread, action, spoken=text)
+        if result != "speaking":
+            raise VoiceError(f"Native voice could not speak ({result}).")
+    else:
+        if state != "idle":
+            raise VoiceError("Native voice is already open in this task.")
+        if not audible_output():
+            raise VoiceError("The default speaker is muted or at zero volume.")
+        context = context.strip() or text
+        if len(context.encode()) > 6500:
+            raise VoiceError("The voice briefing must fit in 6,500 bytes.")
+        action = "start"
+        result = request(path, thread, action, opening=text, context=context)
+        if result != "starting":
+            raise VoiceError(f"Native voice could not start ({result}).")
+    print(await_call(path, thread, action=action))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except VoiceError as error:
+        sys.exit(f"Voice ping: {error}")
+    except (OSError, subprocess.SubprocessError):
+        sys.exit("Voice ping: the local terminal or speakers are unavailable.")

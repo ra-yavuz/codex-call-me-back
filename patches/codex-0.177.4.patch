@@ -1,0 +1,1031 @@
+diff --git a/codex-rs/tui/src/app.rs b/codex-rs/tui/src/app.rs
+index 173089e..afb492d 100644
+--- a/codex-rs/tui/src/app.rs
++++ b/codex-rs/tui/src/app.rs
+@@ -269,4 +269,5 @@ mod rate_limit_refresh;
+ mod realtime_delivery;
+ mod realtime_settings;
++mod voice_checkin;
+ mod reasoning_replay;
+ mod recap;
+@@ -875,4 +876,9 @@ impl App {
+             *key = self.resolve_key_layout(tui, *key);
+         }
++        if matches!(event, TuiEvent::Draw)
++            && let Some(owner) = self.background_voice.as_deref_mut()
++        {
++            owner.refresh_realtime_microphone_level();
++        }
+         if matches!(event, TuiEvent::Draw) && tui::mouse_capture_disabled() {
+             self.sidebar_press = None;
+diff --git a/codex-rs/tui/src/app/event_dispatch.rs b/codex-rs/tui/src/app/event_dispatch.rs
+index ab5e97c..1f58ce4 100644
+--- a/codex-rs/tui/src/app/event_dispatch.rs
++++ b/codex-rs/tui/src/app/event_dispatch.rs
+@@ -2575,4 +2575,10 @@ impl App {
+                 }
+             }
++            AppEvent::VoiceCheckinRequest { request, response } => {
++                let _ = response.send(self.apply_voice_checkin(request).await);
++            }
++            AppEvent::VoiceCheckinSpeak { thread_id, attempt_id, as_text } => {
++                self.speak_voice_checkin(app_server, thread_id, attempt_id, as_text).await;
++            }
+             AppEvent::RealtimeSessionLockStopped { thread_id } => {
+                 if let Some(owner) = self.voice_widget_for_thread(thread_id) {
+diff --git a/codex-rs/tui/src/app/startup.rs b/codex-rs/tui/src/app/startup.rs
+index 6a67d38..95d2005 100644
+--- a/codex-rs/tui/src/app/startup.rs
++++ b/codex-rs/tui/src/app/startup.rs
+@@ -389,4 +389,12 @@ impl App {
+         let saved_openings = super::sidebar_loading::Openings::default();
+         let app_event_tx = AppEventSender::for_app(app_event_tx);
++        #[cfg(target_os = "linux")]
++        let _voice_checkin = match crate::voice_checkin::socket::Listener::start(app_event_tx.clone()) {
++            Ok(listener) => listener,
++            Err(error) => {
++                tracing::warn!(%error, "could not start the local voice check-in control");
++                None
++            }
++        };
+         if let Some(message) = project_config_warning(&config) {
+             app_event_tx.send(AppEvent::InsertHistoryCell(Box::new(
+diff --git a/codex-rs/tui/src/app/tests/realtime_handoff_e2e.rs b/codex-rs/tui/src/app/tests/realtime_handoff_e2e.rs
+index ad396ce..afde1a1 100644
+--- a/codex-rs/tui/src/app/tests/realtime_handoff_e2e.rs
++++ b/codex-rs/tui/src/app/tests/realtime_handoff_e2e.rs
+@@ -155,5 +155,5 @@ async fn delegated_core_events_keep_private_output_hidden_and_deliver_final_spee
+     let call = app
+         .realtime_call_client
+-        .create(&app.config, &thread, "v=offer\r\n".to_string())
++        .create(&app.config, &thread, "v=offer\r\n".to_string(), None)
+         .await?;
+     assert_eq!(String::from(call.answer_sdp), "v=answer\r\n");
+diff --git a/codex-rs/tui/src/app/thread_routing.rs b/codex-rs/tui/src/app/thread_routing.rs
+index 2ad3669..9f20942 100644
+--- a/codex-rs/tui/src/app/thread_routing.rs
++++ b/codex-rs/tui/src/app/thread_routing.rs
+@@ -940,4 +940,5 @@ impl App {
+                     return Ok(true);
+                 }
++                let checkin_context = widget.voice_checkin_context();
+                 let registration = widget.begin_call_negotiation();
+                 let mut server = app_server.request_view();
+@@ -951,5 +952,5 @@ impl App {
+                             .thread_read(thread_id, /*include_turns*/ false)
+                             .await?;
+-                        call_client.create(&config, &thread, offer).await
++                        call_client.create(&config, &thread, offer, checkin_context).await
+                     };
+                     if let Ok(result) = futures::future::Abortable::new(create, registration).await
+diff --git a/codex-rs/tui/src/app/view_routing.rs b/codex-rs/tui/src/app/view_routing.rs
+index a14ffdd..2e87927 100644
+--- a/codex-rs/tui/src/app/view_routing.rs
++++ b/codex-rs/tui/src/app/view_routing.rs
+@@ -243,4 +243,5 @@ impl AppEvent {
+                     | AppEvent::UserVerificationApproved { .. }
+                     | AppEvent::RealtimeCallCreated { .. }
++                    | AppEvent::VoiceCheckinSpeak { .. }
+             )
+     }
+diff --git a/codex-rs/tui/src/app/voice_checkin.rs b/codex-rs/tui/src/app/voice_checkin.rs
+new file mode 100644
+index 0000000..f602c68
+--- /dev/null
++++ b/codex-rs/tui/src/app/voice_checkin.rs
+@@ -0,0 +1,105 @@
++use super::*;
++use crate::voice_checkin::Request;
++use crate::voice_checkin::SpeechKind;
++
++impl App {
++    pub(super) async fn apply_voice_checkin(&mut self, request: Request) -> &'static str {
++        match request {
++            Request::Status { thread_id } => {
++                if let Some(owner) = self.voice_widget_for_thread(thread_id)
++                    && owner.realtime_conversation_is_running()
++                {
++                    return owner.voice_checkin_status();
++                }
++                if self.chat_widget.thread_id() == Some(thread_id) {
++                    "idle"
++                } else {
++                    "wrong_thread"
++                }
++            }
++            Request::Start {
++                thread_id,
++                opening,
++                context,
++            } => {
++                if self.chat_widget.thread_id() != Some(thread_id) {
++                    return "wrong_thread";
++                }
++                if self.voice_owner_thread_id().is_some() {
++                    return "voice_in_use";
++                }
++                if opening.trim().is_empty() || opening.len() > 1200 || context.len() > 6500 {
++                    return "invalid_update";
++                }
++                if self.reconnect.offline || !self.ensure_voice_account().await {
++                    return "voice_unavailable";
++                }
++                self.retire_background_voice();
++                if self.chat_widget.start_voice_checkin(opening, context) {
++                    "starting"
++                } else {
++                    "voice_unavailable"
++                }
++            }
++            Request::Handoff {
++                ref thread_id,
++                ref spoken,
++            }
++            | Request::Say {
++                ref thread_id,
++                ref spoken,
++            } => {
++                if spoken.trim().is_empty() || spoken.len() > 1200 {
++                    return "invalid_update";
++                }
++                let kind = if matches!(request, Request::Handoff { .. }) {
++                    SpeechKind::Hangup
++                } else {
++                    SpeechKind::Reply
++                };
++                match self.voice_widget_for_thread(*thread_id) {
++                    Some(owner) if owner.can_announce_voice_handoff() => {
++                        owner.announce_voice_checkin(kind, spoken.clone());
++                        "speaking"
++                    }
++                    _ => "voice_unavailable",
++                }
++            }
++            Request::Stop { thread_id } => {
++                if let Some(owner) = self.voice_widget_for_thread(thread_id) {
++                    owner.stop_realtime_conversation();
++                    "stopping"
++                } else {
++                    "wrong_thread"
++                }
++            }
++        }
++    }
++
++    pub(super) async fn speak_voice_checkin(
++        &mut self,
++        app_server: &mut AppServerSession,
++        thread_id: ThreadId,
++        attempt_id: u64,
++        as_text: bool,
++    ) {
++        let Some(text) = self
++            .voice_widget_for_thread(thread_id)
++            .and_then(|owner| owner.voice_checkin_line(attempt_id))
++        else {
++            return;
++        };
++        let result = if as_text {
++            app_server
++                .thread_realtime_append_checkin_text(thread_id, text)
++                .await
++        } else {
++            app_server
++                .thread_realtime_append_speech(thread_id, text)
++                .await
++        };
++        if let Err(error) = result {
++            tracing::warn!(%thread_id, %error, "could not send the voice check-in message");
++        }
++    }
++}
+diff --git a/codex-rs/tui/src/app_event.rs b/codex-rs/tui/src/app_event.rs
+index d2082df..5ed5424 100644
+--- a/codex-rs/tui/src/app_event.rs
++++ b/codex-rs/tui/src/app_event.rs
+@@ -1458,4 +1458,13 @@ pub(crate) enum AppEvent {
+         control: VoiceControl,
+     },
++    VoiceCheckinRequest {
++        request: crate::voice_checkin::Request,
++        response: tokio::sync::oneshot::Sender<&'static str>,
++    },
++    VoiceCheckinSpeak {
++        thread_id: ThreadId,
++        attempt_id: u64,
++        as_text: bool,
++    },
+     RealtimeConversationStateChanged,
+     RealtimeSessionLockStopped {
+diff --git a/codex-rs/tui/src/app_server_session/realtime.rs b/codex-rs/tui/src/app_server_session/realtime.rs
+index 8b70206..6909b5a 100644
+--- a/codex-rs/tui/src/app_server_session/realtime.rs
++++ b/codex-rs/tui/src/app_server_session/realtime.rs
+@@ -5,4 +5,6 @@ use codex_app_server_protocol::ClientRequest;
+ use codex_app_server_protocol::ThreadRealtimeAppendSpeechParams;
+ use codex_app_server_protocol::ThreadRealtimeAppendSpeechResponse;
++use codex_app_server_protocol::ThreadRealtimeAppendTextParams;
++use codex_app_server_protocol::ThreadRealtimeAppendTextResponse;
+ use codex_app_server_protocol::ThreadRealtimeStartParams;
+ use codex_app_server_protocol::ThreadRealtimeStartResponse;
+@@ -11,4 +13,5 @@ use codex_app_server_protocol::ThreadRealtimeStopParams;
+ use codex_app_server_protocol::ThreadRealtimeStopResponse;
+ use codex_protocol::ThreadId;
++use codex_protocol::protocol::ConversationTextRole;
+ use codex_protocol::protocol::RealtimeConversationVersion;
+ use codex_protocol::protocol::RealtimeOutputModality;
+@@ -94,3 +97,25 @@ impl AppServerSession {
+         Ok(())
+     }
++
++    pub(crate) async fn thread_realtime_append_checkin_text(
++        &mut self,
++        thread_id: ThreadId,
++        text: String,
++    ) -> Result<()> {
++        let request_id = self.next_request_id();
++        let _: ThreadRealtimeAppendTextResponse = self
++            .request_handle
++            .request_typed(ClientRequest::ThreadRealtimeAppendText {
++                request_id,
++                params: ThreadRealtimeAppendTextParams {
++                    thread_id: thread_id.to_string(),
++                    text: format!(
++                        "Read only the following update aloud. Do not delegate it.\n\n{text}"
++                    ),
++                    role: ConversationTextRole::User,
++                },
++            })
++            .await?;
++        Ok(())
++    }
+ }
+diff --git a/codex-rs/tui/src/chatwidget.rs b/codex-rs/tui/src/chatwidget.rs
+index f3fb239..fee4d6f 100644
+--- a/codex-rs/tui/src/chatwidget.rs
++++ b/codex-rs/tui/src/chatwidget.rs
+@@ -675,4 +675,5 @@ pub(crate) struct ChatWidget {
+     safety_recourse: Option<safety_recourse::PendingRecourse>,
+     realtime_conversation: RealtimeConversationUiState,
++    missed_voice_reminder: Option<tokio_util::task::AbortOnDropHandle<()>>,
+     realtime_conversation_available_for_thread: bool,
+     safety_buffering: SafetyBufferingState,
+diff --git a/codex-rs/tui/src/chatwidget/constructor.rs b/codex-rs/tui/src/chatwidget/constructor.rs
+index 2f80cfd..e42fdd3 100644
+--- a/codex-rs/tui/src/chatwidget/constructor.rs
++++ b/codex-rs/tui/src/chatwidget/constructor.rs
+@@ -276,4 +276,5 @@ impl ChatWidget {
+             safety_recourse: None,
+             realtime_conversation: RealtimeConversationUiState::default(),
++            missed_voice_reminder: None,
+             realtime_conversation_available_for_thread: false,
+             safety_buffering: SafetyBufferingState::default(),
+diff --git a/codex-rs/tui/src/chatwidget/realtime.rs b/codex-rs/tui/src/chatwidget/realtime.rs
+index 1a11d4c..74db029 100644
+--- a/codex-rs/tui/src/chatwidget/realtime.rs
++++ b/codex-rs/tui/src/chatwidget/realtime.rs
+@@ -8,4 +8,5 @@ mod recording_controls;
+ mod session_lock;
+ mod transcript_replay;
++mod checkin;
+ 
+ pub(crate) use failure_metrics::RealtimeFailureCause;
+@@ -164,4 +165,5 @@ pub(super) struct RealtimeConversationUiState {
+     interruption_acknowledged_until: Option<Instant>,
+     speaker_suppression_generation: Option<u64>,
++    checkin: Option<crate::voice_checkin::Checkin>,
+     transcript_role: Option<String>,
+     transcript: String,
+@@ -326,4 +328,5 @@ impl ChatWidget {
+             return;
+         };
++        self.missed_voice_reminder = None;
+         self.realtime_conversation.recover_late_transcripts = false;
+         self.realtime_conversation.attempt_id =
+@@ -612,4 +615,5 @@ impl ChatWidget {
+             Some("Use /voice mute to mute or /voice to stop.".to_string()),
+         );
++        self.begin_voice_checkin_opening();
+     }
+ 
+@@ -1327,4 +1331,13 @@ impl ChatWidget {
+             RealtimeConversationPhase::Starting | RealtimeConversationPhase::Active
+         );
++        if active && !delta.trim().is_empty()
++            && let Some(checkin) = self.realtime_conversation.checkin.as_mut()
++        {
++            if role == "user" {
++                checkin.user_speaking(Instant::now());
++            } else {
++                checkin.activity(Instant::now());
++            }
++        }
+         // Duplex transcript chunks can interleave. Display role changes are not input boundaries.
+         if active
+@@ -1461,4 +1474,7 @@ impl ChatWidget {
+ 
+     pub(super) fn on_realtime_transcript_done(&mut self, role: String, mut text: String) {
++        if self.realtime_conversation.phase == RealtimeConversationPhase::Active {
++            self.note_voice_checkin_transcript(&role, &text);
++        }
+         if matches!(
+             self.realtime_conversation.phase,
+@@ -1808,7 +1824,9 @@ impl ChatWidget {
+         let session_lock =
+             retry_thread_id.and_then(|_| self.realtime_conversation.session_lock.take());
++        let checkin = self.realtime_conversation.checkin.take();
+         self.reset_realtime_conversation();
+         if let Some(thread_id) = retry_thread_id {
+             self.realtime_conversation.session_lock = session_lock;
++            self.realtime_conversation.checkin = checkin;
+             // The old backend is closed. A late peer result belongs to its attempt ID.
+             self.realtime_conversation.startup_retry = StartupRetry::Used;
+diff --git a/codex-rs/tui/src/chatwidget/realtime/checkin.rs b/codex-rs/tui/src/chatwidget/realtime/checkin.rs
+new file mode 100644
+index 0000000..217359c
+--- /dev/null
++++ b/codex-rs/tui/src/chatwidget/realtime/checkin.rs
+@@ -0,0 +1,163 @@
++use super::*;
++use crate::voice_checkin::Checkin;
++use crate::voice_checkin::SpeechKind;
++use crate::voice_checkin::Tick;
++
++impl ChatWidget {
++    pub(crate) fn start_voice_checkin(&mut self, opening: String, context: String) -> bool {
++        if self.realtime_conversation_is_running() {
++            return false;
++        }
++        self.toggle_realtime_conversation();
++        if self.realtime_conversation.phase != RealtimeConversationPhase::Starting {
++            return false;
++        }
++        self.realtime_conversation.checkin = Some(Checkin::new(context, opening, Instant::now()));
++        // Keep native duplex audio live so the user can interrupt the greeting.
++        true
++    }
++
++    pub(crate) fn voice_checkin_context(&self) -> Option<String> {
++        self.realtime_conversation
++            .checkin
++            .as_ref()
++            .map(Checkin::voice_context)
++    }
++
++    pub(crate) fn voice_checkin_status(&self) -> &'static str {
++        match self.realtime_conversation.phase {
++            RealtimeConversationPhase::Inactive => "idle",
++            RealtimeConversationPhase::Starting => "starting",
++            RealtimeConversationPhase::Stopping => "stopping",
++            RealtimeConversationPhase::Active => {
++                if self
++                    .realtime_conversation
++                    .checkin
++                    .as_ref()
++                    .is_some_and(|c| c.speech_failed)
++                {
++                    return "speech_failed";
++                }
++                match self
++                    .realtime_conversation
++                    .checkin
++                    .as_ref()
++                    .and_then(Checkin::speech_kind)
++                {
++                    Some(SpeechKind::Opening) => "speaking_first",
++                    Some(SpeechKind::Reply) => "speaking_reply",
++                    Some(SpeechKind::Hangup) => "closing",
++                    None => "active",
++                }
++            }
++        }
++    }
++
++    pub(crate) fn voice_checkin_line(&self, attempt_id: u64) -> Option<String> {
++        if self.realtime_conversation.phase != RealtimeConversationPhase::Active
++            || attempt_id != self.realtime_conversation.attempt_id
++        {
++            return None;
++        }
++        self.realtime_conversation
++            .checkin
++            .as_ref()?
++            .speech_text()
++            .map(str::to_owned)
++    }
++
++    pub(crate) fn can_announce_voice_handoff(&self) -> bool {
++        self.realtime_conversation.phase == RealtimeConversationPhase::Active
++            && self
++                .realtime_conversation
++                .checkin
++                .as_ref()
++                .and_then(Checkin::speech_kind)
++                .is_none()
++    }
++
++    pub(crate) fn announce_voice_checkin(&mut self, kind: SpeechKind, spoken: String) {
++        let checkin = self
++            .realtime_conversation
++            .checkin
++            .get_or_insert_with(|| Checkin::new(String::new(), String::new(), Instant::now()));
++        checkin.begin_speech(kind, spoken, Instant::now());
++    }
++
++    pub(super) fn begin_voice_checkin_opening(&mut self) {
++        let Some(checkin) = self.realtime_conversation.checkin.as_mut() else {
++            return;
++        };
++        checkin.begin_speech(SpeechKind::Opening, checkin.opening.clone(), Instant::now());
++    }
++
++    fn request_voice_checkin_speech(&self, as_text: bool) {
++        if let Some(thread_id) = self.realtime_conversation.thread_id {
++            self.app_event_tx.send(AppEvent::VoiceCheckinSpeak {
++                thread_id,
++                attempt_id: self.realtime_conversation.attempt_id,
++                as_text,
++            });
++        }
++    }
++
++    pub(super) fn note_voice_checkin_transcript(&mut self, role: &str, text: &str) {
++        if let Some(checkin) = self.realtime_conversation.checkin.as_mut() {
++            if role == "assistant" && !text.trim().is_empty() {
++                checkin.assistant_finished(text, Instant::now());
++            } else if role == "user" && !text.trim().is_empty() {
++                checkin.user_speaking(Instant::now());
++            } else {
++                checkin.activity(Instant::now());
++            }
++        }
++    }
++
++    pub(super) fn tick_voice_checkin(&mut self, now: Instant, speaker_level: usize) {
++        let Some(checkin) = self.realtime_conversation.checkin.as_mut() else {
++            return;
++        };
++        match checkin.tick(now, speaker_level > 0) {
++            Tick::Wait => {}
++            Tick::Close => self.stop_realtime_conversation(),
++            Tick::Missed => {
++                self.stop_realtime_conversation();
++                // The reminder plays once and never opens audio input. A new
++                // voice call or closing the widget cancels a pending reminder.
++                if let Some(sound) = std::env::var_os("CODEX_CALLBACK_SOUND") {
++                    let task = tokio::spawn(async move {
++                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
++                        let result = tokio::process::Command::new("paplay")
++                            .arg(sound)
++                            .stdin(std::process::Stdio::null())
++                            .output()
++                            .await;
++                        if !result.is_ok_and(|output| output.status.success()) {
++                            tracing::warn!("missed voice reminder failed");
++                        }
++                    });
++                    self.missed_voice_reminder =
++                        Some(tokio_util::task::AbortOnDropHandle::new(task));
++                }
++            }
++            Tick::Speak => self.request_voice_checkin_speech(/*as_text*/ true),
++            Tick::SpeakAsSpeech => self.request_voice_checkin_speech(/*as_text*/ false),
++            Tick::SpeechFailed(SpeechKind::Opening) => {
++                self.add_error_message(
++                    "The opening voice update did not play. See the written update.".into(),
++                );
++                self.stop_realtime_conversation();
++            }
++            Tick::SpeechFailed(SpeechKind::Reply) => {
++                self.add_error_message(
++                    "The voice reply did not play. See the written response.".into(),
++                );
++            }
++            Tick::SpeechFailed(SpeechKind::Hangup) => {
++                self.add_error_message(
++                    "The closing voice update did not finish playing. Voice is still open.".into(),
++                );
++            }
++        }
++    }
++}
+diff --git a/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs b/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
+index e299500..4836dbc 100644
+--- a/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
++++ b/codex-rs/tui/src/chatwidget/realtime/recording_controls.rs
+@@ -236,4 +236,5 @@ impl ChatWidget {
+             self.update_realtime_footer();
+         }
++        self.tick_voice_checkin(now, speaker_level);
+         self.frame_requester
+             .schedule_frame_in(MICROPHONE_METER_INTERVAL);
+diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
+index c62cd8f..c73fa53 100644
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -147,4 +147,5 @@ mod permission_discovery;
+ mod pets;
+ mod realtime_call;
++mod voice_checkin;
+ mod security_setup;
+ mod worktree_browser;
+diff --git a/codex-rs/tui/src/realtime_call.rs b/codex-rs/tui/src/realtime_call.rs
+index 65fe27a..5335cb8 100644
+--- a/codex-rs/tui/src/realtime_call.rs
++++ b/codex-rs/tui/src/realtime_call.rs
+@@ -76,4 +76,5 @@ impl Client {
+         thread: &Thread,
+         offer: String,
++        checkin_context: Option<String>,
+     ) -> Result<CreatedCall> {
+         ensure!(
+@@ -104,10 +105,20 @@ impl Client {
+         );
+         add_originator_header(&mut headers, &originator().value);
++        let mut instructions = prepare_realtime_backend_prompt(
++            /*prompt*/ None,
++            config.experimental_realtime_ws_backend_prompt.clone(),
++        );
++        let mut initial_items = Vec::new();
++        if let Some(context) = checkin_context {
++            instructions.push_str("\n\n");
++            instructions.push_str(&context);
++            initial_items.push(codex_protocol::protocol::ConversationTextParams {
++                role: codex_protocol::protocol::ConversationTextRole::Developer,
++                text: context,
++            });
++        }
+         let session = RealtimeSessionConfig {
+-            instructions: prepare_realtime_backend_prompt(
+-                /*prompt*/ None,
+-                config.experimental_realtime_ws_backend_prompt.clone(),
+-            ),
+-            initial_items: Vec::new(),
++            instructions,
++            initial_items,
+             delegation_ack_filler: None,
+             model: None,
+diff --git a/codex-rs/tui/src/realtime_call_tests.rs b/codex-rs/tui/src/realtime_call_tests.rs
+index 3dfa1fd..6df416d 100644
+--- a/codex-rs/tui/src/realtime_call_tests.rs
++++ b/codex-rs/tui/src/realtime_call_tests.rs
+@@ -60,5 +60,5 @@ async fn create_call(client: &Client, config: &Config) -> Result<()> {
+     }))?;
+     let call = client
+-        .create(config, &thread, "offer-sdp".to_string())
++        .create(config, &thread, "offer-sdp".to_string(), None)
+         .await
+         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+diff --git a/codex-rs/tui/src/voice_checkin.rs b/codex-rs/tui/src/voice_checkin.rs
+new file mode 100644
+index 0000000..149f577
+--- /dev/null
++++ b/codex-rs/tui/src/voice_checkin.rs
+@@ -0,0 +1,447 @@
++//! Local control of the TUI's own voice session. Requests are scoped to a displayed thread.
++
++use codex_protocol::ThreadId;
++use serde::Deserialize;
++use std::fmt;
++use std::time::Duration;
++use std::time::Instant;
++
++const ANSWER_WAIT: Duration = Duration::from_secs(20);
++const IDLE: Duration = Duration::from_secs(30);
++const DRAIN: Duration = Duration::from_millis(650);
++const SPEECH_TIMEOUT: Duration = Duration::from_secs(22);
++const SPEECH_FALLBACK: Duration = Duration::from_secs(6);
++const CONTEXT_INSTRUCTIONS: &str = concat!(
++    "Use the current task context. ",
++    "Answer ordinary questions naturally in voice and wait for the next reply. ",
++    "Before handing off longer work, collect the decisions you need. ",
++    "Codex will explain the pause aloud and close the call before working independently. ",
++    "When given a text check-in or handoff notice to read, say the supplied update aloud first. ",
++    "If the user asks to end the voice call, say exactly \"Voice off.\" as the whole reply. ",
++    "The terminal uses that phrase to hang up. Reserve it for explicit requests to stop voice. ",
++);
++
++#[derive(Deserialize)]
++#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
++pub(crate) enum Request {
++    Status {
++        thread_id: ThreadId,
++    },
++    Start {
++        thread_id: ThreadId,
++        opening: String,
++        context: String,
++    },
++    Handoff {
++        thread_id: ThreadId,
++        spoken: String,
++    },
++    Say {
++        thread_id: ThreadId,
++        spoken: String,
++    },
++    Stop {
++        thread_id: ThreadId,
++    },
++}
++
++impl fmt::Debug for Request {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("VoiceCheckinRequest")
++            .finish_non_exhaustive()
++    }
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub(crate) enum SpeechKind {
++    Opening,
++    Reply,
++    Hangup,
++}
++
++pub(crate) enum Tick {
++    Wait,
++    Close,
++    Missed,
++    Speak,
++    SpeakAsSpeech,
++    SpeechFailed(SpeechKind),
++}
++
++pub(crate) struct Checkin {
++    pub(crate) context: String,
++    pub(crate) opening: String,
++    last_activity: Instant,
++    speech: Option<Speech>,
++    pub(crate) speech_failed: bool,
++    close_requested: bool,
++    awaiting_answer: bool,
++}
++
++struct Speech {
++    kind: SpeechKind,
++    text: String,
++    queued: Instant,
++    sent: Option<Instant>,
++    last_playback: Option<Instant>,
++    caption_finished: bool,
++    fallback_sent: bool,
++}
++
++impl Checkin {
++    pub(crate) fn new(context: String, opening: String, now: Instant) -> Self {
++        Self {
++            context: format!(
++                "After the user answers, give this update once, unless they ask to hang up or cannot talk. Never give it before they answer.\n{opening}\n\nTask details:\n{context}"
++            ),
++            opening: "Hey, are you there? Can you hear me?".to_string(),
++            last_activity: now,
++            speech: None,
++            speech_failed: false,
++            close_requested: false,
++            awaiting_answer: !opening.is_empty(),
++        }
++    }
++
++    pub(crate) fn speech_kind(&self) -> Option<SpeechKind> {
++        self.speech.as_ref().map(|speech| speech.kind)
++    }
++
++    pub(crate) fn speech_text(&self) -> Option<&str> {
++        self.speech.as_ref().map(|speech| speech.text.as_str())
++    }
++
++    pub(crate) fn voice_context(&self) -> String {
++        format!(
++            "{CONTEXT_INSTRUCTIONS}\n\nStart by asking only this question. Wait for a reply:\n{}\n\nCurrent task context:\n{}",
++            self.opening, self.context,
++        )
++    }
++
++    pub(crate) fn begin_speech(&mut self, kind: SpeechKind, text: String, now: Instant) {
++        self.speech_failed = false;
++        self.speech = Some(Speech {
++            kind,
++            text,
++            queued: now,
++            sent: None,
++            last_playback: None,
++            caption_finished: false,
++            fallback_sent: false,
++        });
++    }
++
++    pub(crate) fn activity(&mut self, now: Instant) {
++        self.last_activity = now;
++    }
++
++    pub(crate) fn user_speaking(&mut self, now: Instant) {
++        self.activity(now);
++        self.awaiting_answer = false;
++        // Native voice handles interruption. Never replay the opening over a
++        // user or let its watchdog disconnect an ongoing conversation.
++        if self.speech_kind() == Some(SpeechKind::Opening) {
++            self.speech = None;
++        }
++    }
++
++    pub(crate) fn assistant_finished(&mut self, transcript: &str, now: Instant) {
++        self.activity(now);
++        if transcript
++            .trim()
++            .trim_end_matches('.')
++            .eq_ignore_ascii_case("Voice off")
++        {
++            self.close_requested = true;
++            return;
++        }
++        if let Some(speech) = self.speech.as_mut()
++            && speech.sent.is_some()
++        {
++            speech.caption_finished = true;
++        }
++    }
++
++    pub(crate) fn tick(&mut self, now: Instant, playing: bool) -> Tick {
++        if playing {
++            self.activity(now);
++        }
++        let quiet = now.duration_since(self.last_activity) >= DRAIN;
++        if self.close_requested {
++            return if quiet { Tick::Close } else { Tick::Wait };
++        }
++        let Some(speech) = self.speech.as_mut() else {
++            if self.awaiting_answer && now.duration_since(self.last_activity) >= ANSWER_WAIT {
++                return Tick::Missed;
++            }
++            return if now.duration_since(self.last_activity) >= IDLE {
++                Tick::Close
++            } else {
++                Tick::Wait
++            };
++        };
++        if speech.sent.is_none() && (quiet || speech.kind == SpeechKind::Opening) && !playing {
++            speech.sent = Some(now);
++            return Tick::Speak;
++        }
++        if playing && speech.sent.is_some() {
++            speech.last_playback = Some(now);
++        }
++        let started = speech.sent.unwrap_or(speech.queued);
++        let elapsed = now.duration_since(started);
++        let stalled = now.duration_since(speech.last_playback.unwrap_or(started));
++        if speech.caption_finished
++            && speech
++                .last_playback
++                .is_some_and(|last| now.duration_since(last) >= DRAIN)
++        {
++            let kind = speech.kind;
++            self.speech = None;
++            self.activity(now);
++            return match kind {
++                SpeechKind::Opening | SpeechKind::Reply => Tick::Wait,
++                SpeechKind::Hangup => Tick::Close,
++            };
++        }
++        if stalled >= SPEECH_TIMEOUT {
++            let kind = speech.kind;
++            self.speech = None;
++            self.speech_failed = true;
++            self.activity(now);
++            return Tick::SpeechFailed(kind);
++        }
++        if elapsed >= SPEECH_FALLBACK
++            && speech.sent.is_some()
++            && speech.last_playback.is_none()
++            && !speech.fallback_sent
++        {
++            speech.fallback_sent = true;
++            speech.caption_finished = false;
++            return Tick::SpeakAsSpeech;
++        }
++        Tick::Wait
++    }
++}
++
++#[cfg(target_os = "linux")]
++pub(crate) mod socket {
++    use super::Request;
++    use crate::app_event::AppEvent;
++    use crate::app_event_sender::AppEventSender;
++    use std::io;
++    use std::os::unix::fs::DirBuilderExt;
++    use std::os::unix::fs::PermissionsExt;
++    use std::path::PathBuf;
++    use std::time::Duration;
++    use tokio::io::AsyncReadExt;
++    use tokio::io::AsyncWriteExt;
++    use tokio::net::UnixListener;
++    use tokio::net::UnixStream;
++    use tokio::sync::oneshot;
++    use tokio::task::JoinHandle;
++
++    pub(crate) struct Listener {
++        path: PathBuf,
++        task: JoinHandle<()>,
++    }
++
++    impl Listener {
++        pub(crate) fn start(events: AppEventSender) -> io::Result<Option<Self>> {
++            if std::env::var("CODEX_CALLBACK_ENABLED").as_deref() != Ok("1") {
++                return Ok(None);
++            }
++            let directory = dirs::runtime_dir()
++                .ok_or_else(|| io::Error::other("No local runtime directory for voice check-ins"))?
++                .join("codex-call-me-back");
++            std::fs::DirBuilder::new()
++                .mode(0o700)
++                .recursive(true)
++                .create(&directory)?;
++            let path = directory.join(format!("{}.sock", std::process::id()));
++            let listener = UnixListener::bind(&path)?;
++            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
++            let task = tokio::spawn(async move {
++                while let Ok((stream, _)) = listener.accept().await {
++                    let events = events.clone();
++                    tokio::spawn(async move {
++                        let _ = tokio::time::timeout(Duration::from_secs(5), serve(stream, events))
++                            .await;
++                    });
++                }
++            });
++            Ok(Some(Self { path, task }))
++        }
++    }
++
++    impl Drop for Listener {
++        fn drop(&mut self) {
++            self.task.abort();
++            let _ = std::fs::remove_file(&self.path);
++        }
++    }
++
++    async fn serve(mut stream: UnixStream, events: AppEventSender) -> io::Result<()> {
++        const LIMIT: u64 = 12_000;
++        let mut bytes = Vec::new();
++        (&mut stream)
++            .take(LIMIT + 1)
++            .read_to_end(&mut bytes)
++            .await?;
++        if bytes.len() as u64 > LIMIT {
++            return Err(io::Error::other("Voice request is too long"));
++        }
++        let request: Request = serde_json::from_slice(&bytes)?;
++        let (response, receive) = oneshot::channel();
++        events.send(AppEvent::VoiceCheckinRequest { request, response });
++        let result = receive.await.map_err(io::Error::other)?;
++        stream.write_all(result.as_bytes()).await
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn call(now: Instant) -> Checkin {
++        Checkin::new("context".into(), "update".into(), now)
++    }
++
++    #[test]
++    fn waits_for_speech_and_renews_the_conversation_after_each_reply() {
++        let now = Instant::now();
++        let mut call = call(now);
++        call.begin_speech(SpeechKind::Opening, "update".into(), now);
++        assert!(matches!(call.tick(now, false), Tick::Speak));
++        assert!(matches!(
++            call.tick(now + Duration::from_secs(1), true),
++            Tick::Wait
++        ));
++        call.assistant_finished("Opening finished.", now + Duration::from_secs(1));
++        let opened = now + Duration::from_secs(2);
++        assert!(matches!(call.tick(opened, false), Tick::Wait));
++        assert!(call.speech_kind().is_none());
++        call.user_speaking(opened + Duration::from_secs(15));
++        call.activity(opened + Duration::from_secs(25));
++        assert!(matches!(
++            call.tick(opened + Duration::from_secs(35), false),
++            Tick::Wait
++        ));
++        assert!(matches!(
++            call.tick(opened + Duration::from_secs(55), false),
++            Tick::Close
++        ));
++    }
++
++    #[test]
++    fn unanswered_checkin_is_the_only_call_that_needs_a_reminder() {
++        let now = Instant::now();
++        let mut missed = call(now);
++        assert!(matches!(
++            missed.tick(now + ANSWER_WAIT - DRAIN, false),
++            Tick::Wait
++        ));
++        assert!(matches!(
++            missed.tick(now + ANSWER_WAIT, false),
++            Tick::Missed
++        ));
++        let mut answered = call(now);
++        answered.user_speaking(now);
++        assert!(matches!(
++            answered.tick(now + ANSWER_WAIT, false),
++            Tick::Wait
++        ));
++        assert!(matches!(answered.tick(now + IDLE, false), Tick::Close));
++        let mut manual = Checkin::new(String::new(), String::new(), now);
++        assert!(matches!(manual.tick(now + ANSWER_WAIT, false), Tick::Wait));
++        assert!(matches!(manual.tick(now + IDLE, false), Tick::Close));
++    }
++
++    #[test]
++    fn interrupting_the_opening_cancels_its_retry_and_watchdog() {
++        let now = Instant::now();
++        let mut call = call(now);
++        call.begin_speech(SpeechKind::Opening, "update".into(), now);
++        assert!(matches!(call.tick(now, false), Tick::Speak));
++        call.user_speaking(now + Duration::from_secs(2));
++        assert!(call.speech_kind().is_none());
++        assert!(matches!(
++            call.tick(now + SPEECH_FALLBACK, false),
++            Tick::Wait
++        ));
++        assert!(matches!(call.tick(now + SPEECH_TIMEOUT, false), Tick::Wait));
++        call.assistant_finished("Voice off.", now + SPEECH_TIMEOUT);
++        assert!(matches!(
++            call.tick(now + SPEECH_TIMEOUT + DRAIN, false),
++            Tick::Close
++        ));
++    }
++
++    #[test]
++    fn delayed_opening_does_not_time_out_during_playback() {
++        let now = Instant::now();
++        let mut call = call(now);
++        call.begin_speech(SpeechKind::Opening, "update".into(), now);
++        assert!(matches!(call.tick(now, false), Tick::Speak));
++        assert!(matches!(
++            call.tick(now + SPEECH_FALLBACK, false),
++            Tick::SpeakAsSpeech
++        ));
++        for seconds in 14..=24 {
++            assert!(matches!(
++                call.tick(now + Duration::from_secs(seconds), true),
++                Tick::Wait
++            ));
++        }
++        let end = now + Duration::from_secs(24);
++        call.assistant_finished("update", end);
++        assert!(matches!(call.tick(end + DRAIN, false), Tick::Wait));
++        assert!(call.speech_kind().is_none());
++    }
++
++    #[test]
++    fn handoff_waits_for_the_previous_reply_and_then_drains_its_own_playback() {
++        let now = Instant::now();
++        let mut call = call(now);
++        call.begin_speech(
++            SpeechKind::Hangup,
++            "I'll ping you when it's done.".into(),
++            now,
++        );
++        assert!(matches!(call.tick(now, true), Tick::Wait));
++        call.assistant_finished("Previous answer.", now + Duration::from_secs(1));
++        assert!(matches!(
++            call.tick(now + Duration::from_secs(2), false),
++            Tick::Speak
++        ));
++        assert!(matches!(
++            call.tick(now + Duration::from_secs(3), true),
++            Tick::Wait
++        ));
++        call.assistant_finished("Handoff acknowledgement.", now + Duration::from_secs(3));
++        assert!(matches!(
++            call.tick(now + Duration::from_millis(3400), false),
++            Tick::Wait
++        ));
++        assert!(matches!(
++            call.tick(now + Duration::from_secs(4), false),
++            Tick::Close
++        ));
++    }
++
++    #[test]
++    fn voice_off_signal_waits_until_playback_drains() {
++        let now = Instant::now();
++        let mut call = call(now);
++        call.assistant_finished("This button turns voice off.", now);
++        assert!(matches!(call.tick(now, false), Tick::Wait));
++        call.assistant_finished("Voice off.", now);
++        assert!(matches!(
++            call.tick(now + Duration::from_millis(300), true),
++            Tick::Wait
++        ));
++        assert!(matches!(
++            call.tick(now + Duration::from_secs(1), false),
++            Tick::Close
++        ));
++    }
++}

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+client="$root/.build/client"
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    echo 'Usage: codex-callback [Codex options]   Start Codex with local check-in control.'
+    echo 'No warranty. You accept all risk. Only use in a trusted local session.'
+    exit 0
+fi
+[[ -x "$client/bin/codex" ]] || { echo 'Run ./build in the checkout first.' >&2; exit 1; }
+export CODEX_CALLBACK_ENABLED=1
+export CODEX_CALLBACK_SOUND="$client/reminder.wav"
+export PATH="$root/bin:$client/codex-path:$PATH"
+exec "$client/bin/codex" "$@"

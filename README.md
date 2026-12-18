@@ -2,9 +2,11 @@
 
 **Give Codex a job by voice, close the call while it works, and talk through the result when it comes back.**
 
-[Try the silent demo](https://ra-yavuz.github.io/codex-call-me-back/) · [Install](#install) · [Why I built it](https://ramazan-yavuz.tr/articles/when-codex-should-hang-up.html) · [Privacy](#privacy-and-limits)
+[See how it works](https://ra-yavuz.github.io/codex-call-me-back/) · [Install](#install) · [Why I built it](https://ramazan-yavuz.tr/articles/when-codex-should-hang-up.html) · [Privacy](#privacy-and-limits)
 
-![A voice handoff, a test run with voice closed and a follow-up after you answer](docs/callback.svg)
+![Illustration of a voice handoff, a test run with voice closed and a follow-up after you answer](docs/callback.svg)
+
+*Scripted animation with compressed timing. The example uses fictional test results.*
 
 I kept going back to the terminal to see whether a job had finished. Leaving voice open would also leave my end of the conversation in a room where other people talk. I wanted to tell Codex to call me back, then carry on with my day.
 
